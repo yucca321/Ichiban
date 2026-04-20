@@ -1,0 +1,650 @@
+```react
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Gift, PackageOpen, Edit3, Trash2, Plus, Move, Check, ChevronRight, Settings, Save, X, XCircle, Lock, RefreshCw, AlertCircle, History, Clock, FastForward, Wand2, ArrowRightCircle, Users, Copy, LogIn, Share2, Loader2, Shuffle, Layers } from 'lucide-react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, collection, doc, setDoc, getDoc, onSnapshot, updateDoc } from 'firebase/firestore';
+
+// --- Firebase 初始化 ---
+const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {
+  apiKey: "", projectId: "ichiban-cloud", authDomain: "ichiban-cloud.firebaseapp.com"
+};
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'ichiban-pro-vmax';
+
+// --- Web Audio API 聲效引擎 ---
+class AudioEngine {
+  constructor() { this.ctx = null; }
+  init() {
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) this.ctx = new AudioCtx();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
+  }
+  beep() {
+    try { this.init(); if(!this.ctx) return; const o = this.ctx.createOscillator(), g = this.ctx.createGain(); o.connect(g); g.connect(this.ctx.destination); o.type = 'sine'; o.frequency.setValueAtTime(800, this.ctx.currentTime); g.gain.setValueAtTime(0.05, this.ctx.currentTime); g.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.1); o.start(); o.stop(this.ctx.currentTime + 0.1); } catch(e) {}
+  }
+  tada(isRare) {
+    try { this.init(); if(!this.ctx) return; const t = this.ctx.currentTime; const freqs = isRare ? [523.25, 659.25, 783.99, 1046.50] : [523.25, 659.25, 783.99]; freqs.forEach((f, i) => { const o = this.ctx.createOscillator(), g = this.ctx.createGain(); o.connect(g); g.connect(this.ctx.destination); o.type = isRare ? 'square' : 'triangle'; o.frequency.value = f; g.gain.setValueAtTime(0, t + i * 0.1); g.gain.linearRampToValueAtTime(0.1, t + i * 0.1 + 0.05); g.gain.exponentialRampToValueAtTime(0.01, t + i * 0.1 + 0.6); o.start(t + i * 0.1); o.stop(t + i * 0.1 + 0.6); }); } catch(e) {}
+  }
+  shakeSound() {
+    try { this.init(); if(!this.ctx) return; const o = this.ctx.createOscillator(), g = this.ctx.createGain(); o.connect(g); g.connect(this.ctx.destination); o.type = 'sawtooth'; o.frequency.setValueAtTime(100, this.ctx.currentTime); o.frequency.exponentialRampToValueAtTime(50, this.ctx.currentTime + 0.2); g.gain.setValueAtTime(0.05, this.ctx.currentTime); g.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.2); o.start(); o.stop(this.ctx.currentTime + 0.2); } catch(e) {}
+  }
+}
+const fx = new AudioEngine();
+
+// --- 預設值 ---
+const DEFAULT_SETTINGS = {
+  title: '線上連線一番賞商店',
+  hasLastPrize: true,
+  lastPrizeName: '驚喜加碼最後賞',
+  prizes: [
+    { id: 'p1', tier: 'A', name: '巨大公仔 A 賞', total: 1, color: 'bg-yellow-400' },
+    { id: 'p2', tier: 'B', name: '療癒絨毛 B 賞', total: 5, color: 'bg-blue-400' },
+    { id: 'p3', tier: 'C', name: '實用小品 C 賞', total: 15, color: 'bg-pink-400' },
+  ]
+};
+
+const COLORS = ['bg-red-400', 'bg-blue-400', 'bg-green-400', 'bg-yellow-400', 'bg-purple-400', 'bg-pink-400', 'bg-teal-400', 'bg-orange-400'];
+const TICKET_COVERS = ['bg-rose-500', 'bg-cyan-500', 'bg-amber-500', 'bg-emerald-500', 'bg-violet-500', 'bg-fuchsia-500', 'bg-blue-500'];
+
+const getSafeColor = (colorStr) => {
+  const map = { 'bg-yellow-400': 'text-yellow-500 border-yellow-500', 'bg-blue-400': 'text-blue-500 border-blue-500', 'bg-pink-400': 'text-pink-500 border-pink-500', 'bg-purple-400': 'text-purple-500 border-purple-500', 'bg-green-400': 'text-green-500 border-green-500', 'bg-red-400': 'text-red-500 border-red-500', 'bg-teal-400': 'text-teal-500 border-teal-500', 'bg-orange-400': 'text-orange-500 border-orange-400' };
+  return map[colorStr] || 'text-gray-500 border-gray-500';
+};
+
+const shuffleArray = (array) => {
+  const newArr = [...array];
+  for (let i = newArr.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [newArr[i], newArr[j]] = [newArr[j], newArr[i]]; }
+  return newArr;
+};
+
+// 🌟 核心：高斯分佈堆疊演算法 (讓籤紙集中在籤筒中央，產生真實堆疊感)
+const getPilePos = () => {
+  // 產生 0~1 之間，趨近於 0.5 (中央) 的常態分佈
+  const randN = () => (Math.random() + Math.random() + Math.random()) / 3;
+  
+  // X 軸控制在 15% ~ 85% 之間，集中在 50%
+  const x = randN() * 70 + 15;
+  // Y 軸控制在 15% ~ 85% 之間，集中在 50%
+  const y = randN() * 70 + 15;
+  
+  const rot = Math.floor(Math.random() * 360);
+  const zIndex = Math.floor(Math.random() * 1000); // 隨機 Z 軸深度
+  
+  return { x, y, rot, zIndex };
+};
+
+// ============================================================================
+// 子元件：效能極致化 3D 籤紙 (O(1) 渲染，Z 軸洗牌)
+// ============================================================================
+const TicketItem3D = React.memo(({ ticket, isPicked, onToggle }) => {
+  return (
+    <div
+      onClick={() => onToggle(ticket)}
+      className={`absolute flex items-center justify-center cursor-pointer will-change-transform rounded-sm select-none ${isPicked ? 'border-2 border-white shadow-[0_0_20px_rgba(255,255,255,0.8)]' : 'border border-black/30 shadow-md'} ${ticket.coverColor}`}
+      style={{
+        width: '64px', height: '32px',
+        left: `${ticket.x}%`, top: `${ticket.y}%`,
+        // 🌟 被選中時強制浮到最上層，否則依照分配的 zIndex 堆疊
+        zIndex: isPicked ? 2000 : ticket.zIndex,
+        transform: `translate(-50%, -50%) rotate(${isPicked ? 0 : ticket.rot}deg) scale(${isPicked ? 1.35 : 1})`,
+        transition: 'all 0.5s cubic-bezier(0.34,1.56,0.64,1)' 
+      }}
+    >
+      <span className="text-[10px] font-black text-white/90 drop-shadow-sm">NO.{ticket.displayNumber}</span>
+      {isPicked && <div className="absolute -top-2 -right-2 bg-white text-pink-500 rounded-full p-0.5 shadow-lg animate-in zoom-in"><Check size={14} strokeWidth={4} /></div>}
+    </div>
+  );
+}, (prev, next) => (
+  prev.isPicked === next.isPicked &&
+  prev.ticket.x === next.ticket.x &&
+  prev.ticket.y === next.ticket.y &&
+  prev.ticket.rot === next.ticket.rot &&
+  prev.ticket.zIndex === next.ticket.zIndex // 監聽 Z 軸變化以觸發翻找
+));
+
+// ============================================================================
+// 子元件：究極物理撕籤 (防死當護欄 + 單向解鎖)
+// ============================================================================
+function PhysicsPeelView({ prize, ticket, onComplete }) {
+  const [dragX, setDragX] = useState(0);
+  const [isFullyOpen, setIsFullyOpen] = useState(false);
+  const isDragging = useRef(false);
+  const startPointerX = useRef(0);
+  const initialDragX = useRef(0);
+  const lastVibrateX = useRef(0);
+  const hasTriggeredEnd = useRef(false);
+
+  // 安全護欄
+  if (!prize || !ticket) return (
+    <div className="flex flex-col items-center justify-center h-full w-full bg-slate-900 text-white">
+      <Loader2 className="animate-spin mb-4 text-pink-500" size={40} />
+      <p className="font-bold tracking-widest text-sm animate-pulse">連線準備開籤中...</p>
+    </div>
+  );
+
+  const TICKET_W = 280; 
+  const MAX_DRAG = TICKET_W * 2; 
+
+  const handleDown = (e) => {
+    if (isFullyOpen) return;
+    isDragging.current = true;
+    const x = e.clientX || (e.touches && e.touches[0].clientX);
+    startPointerX.current = x;
+    initialDragX.current = dragX;
+    fx.init();
+    try { if (e.target.setPointerCapture) e.target.setPointerCapture(e.pointerId); } catch(err){}
+  };
+
+  const handleMove = (e) => {
+    if (!isDragging.current || isFullyOpen) return;
+    const x = e.clientX || (e.touches && e.touches[0].clientX);
+    const deltaX = x - startPointerX.current;
+    const newX = initialDragX.current + deltaX * 2; 
+    
+    setDragX(prev => {
+      let next = Math.max(prev, newX); // 單向鎖定
+      if (next > MAX_DRAG) next = MAX_DRAG; 
+      
+      if (next - lastVibrateX.current > 20) {
+        try { if (navigator.vibrate) navigator.vibrate(5); } catch(err) {}
+        lastVibrateX.current = next;
+      }
+      
+      if (next >= MAX_DRAG - 10 && !hasTriggeredEnd.current) {
+        hasTriggeredEnd.current = true;
+        setIsFullyOpen(true);
+        fx.tada(prize.tier === 'A' || prize.tier === 'B' || prize.id === 'last');
+        try { if (navigator.vibrate) navigator.vibrate([50, 30, 80]); } catch(err) {}
+      }
+      return next;
+    });
+  };
+
+  const handleUp = () => { isDragging.current = false; };
+
+  useEffect(() => {
+    let count = 0;
+    const interval = setInterval(() => { fx.heartbeat(); count++; if(count >= 2) clearInterval(interval); }, 600);
+    return () => clearInterval(interval);
+  }, []);
+
+  const hinge = dragX / 2; 
+  const cameraPanX = -dragX / 2; // 運鏡置中
+
+  return (
+    <div className="flex flex-col items-center justify-center h-full w-full overflow-hidden select-none touch-none bg-slate-900 relative">
+      <div className={`absolute top-16 left-0 right-0 text-white/60 font-bold flex flex-col items-center gap-2 transition-opacity duration-300 ${dragX > 20 ? 'opacity-0' : 'opacity-100 animate-pulse'}`}>
+        <div className="flex items-center gap-2"><span>向右滑動撕開籤紙</span><ChevronRight className="text-white" /></div>
+      </div>
+
+      <div className="transition-transform ease-out flex items-center justify-center" style={{ transform: `translateX(${cameraPanX}px)`, transitionDuration: isDragging.current ? '0ms' : '200ms' }}>
+        <div className="relative rounded-lg shadow-[0_20px_50px_rgba(0,0,0,0.6)] bg-[#fad8a7] border-[6px] border-[#6b4c3a] flex items-center p-2 overflow-visible" style={{ width: TICKET_W + 40, height: 160 }}>
+           
+           <div className="w-10 h-full border-r-4 border-dashed border-black/20 shrink-0 flex items-center justify-center bg-black/10 rounded-l-md"><span className="text-white/90 text-[10px] font-black -rotate-90 tracking-widest drop-shadow-md">PULL</span></div>
+           
+           <div className="flex-1 relative bg-white h-full rounded-sm overflow-visible border-[3px] border-dashed border-[#eab308]/40 shadow-inner">
+              <div className="absolute inset-0 bg-[#f4f4f5] flex items-center justify-center overflow-hidden"><div className="absolute inset-0 opacity-[0.08] bg-[radial-gradient(#000_1px,transparent_1px)] [background-size:8px_8px]"></div></div>
+              
+              {/* 黑底白字背面 */}
+              {dragX > 0 && (
+                <div className="absolute top-0 bottom-0 z-20 bg-[#222] shadow-[15px_0_20px_-5px_rgba(0,0,0,0.7)] border-y border-r border-[#444] rounded-r-sm overflow-hidden" style={{ left: hinge, width: hinge }}>
+                  <div className="absolute top-0 bottom-0 right-0 flex items-center justify-between px-5" style={{ width: TICKET_W }}>
+                     <div className="absolute top-0 left-0 right-0 h-4 bg-[#2f5597] border-b-[2px] border-white/20 z-10"></div>
+                     <div className="flex flex-col items-start text-left z-10 mt-3 w-full pl-2">
+                       <span className={`text-[10px] font-black tracking-widest mb-1 ${prize.id === 'last' ? 'text-red-500' : 'text-gray-400'}`}>ICHIBAN KUJI</span>
+                       <span className="text-xl sm:text-2xl font-black text-white leading-tight truncate max-w-[150px]">{prize.name}</span>
+                     </div>
+                     <div className={`w-16 h-16 sm:w-20 sm:h-20 mt-3 rounded-full flex items-center justify-center font-black text-4xl shrink-0 border-[4px] bg-white z-10 shadow-[inset_0_0_15px_rgba(0,0,0,0.5)] ${prize.id === 'last' ? 'border-red-500 text-red-500' : getSafeColor(prize.color)}`}>{prize.id === 'last' ? 'SP' : prize.tier}</div>
+                  </div>
+                </div>
+              )}
+
+              {/* 彩色封面 */}
+              <div className={`absolute inset-0 pointer-events-none z-30 transition-all ${ticket.coverColor} rounded-sm overflow-hidden`} style={{ clipPath: `inset(0 0 0 ${hinge}px)` }}>
+                 <div className="flex flex-col items-center justify-center h-full relative border-[3px] border-dashed border-white/30 rounded-sm">
+                    <div className="text-black font-black text-[90px] tracking-tighter opacity-10 absolute select-none right-2 top-0">KUJI</div>
+                    <div className="relative z-10 text-white font-black tracking-[0.4em] text-3xl mb-1 drop-shadow-md">一番賞</div>
+                    <div className="relative z-10 text-white/90 font-bold text-[10px] tracking-widest bg-black/20 px-3 py-1 rounded-full shadow-sm">PULL ▶</div>
+                 </div>
+              </div>
+
+              {/* 半圓拉環 */}
+              {dragX > 0 && !isFullyOpen && (
+                <div className="absolute top-1/2 -translate-y-1/2 -right-4 w-4 h-16 bg-[#222] rounded-r-full shadow-[5px_0_10px_rgba(0,0,0,0.5)] flex items-center justify-center z-40 pointer-events-none" style={{ left: dragX - 2 }}>
+                  <div className="w-1 h-8 bg-white/20 rounded-full"></div>
+                </div>
+              )}
+           </div>
+        </div>
+      </div>
+
+      <div className="fixed inset-0 z-50 cursor-grab active:cursor-grabbing touch-none"
+        onPointerDown={handleDown} onPointerMove={handleMove} onPointerUp={handleUp} onPointerCancel={handleUp} onPointerLeave={handleUp}></div>
+
+      {isFullyOpen && (
+        <div className="absolute bottom-20 animate-in slide-in-from-bottom-10 fade-in duration-500 z-[60]">
+          <button onClick={() => { fx.beep(); onComplete(); }} className="flex items-center gap-2 bg-pink-500 text-white font-black px-10 py-4 rounded-full shadow-xl active:scale-95 text-lg tracking-widest">
+            確認結果 <ArrowRightCircle size={24} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ============================================================================
+// 主應用組件
+// ============================================================================
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [roomId, setRoomId] = useState(null);
+  const [roomData, setRoomData] = useState(null);
+  const [view, setView] = useState('landing'); 
+  const [dashboardTab, setDashboardTab] = useState('status'); 
+  const [draft, setDraft] = useState(null);
+  const [joinInput, setJoinInput] = useState('');
+  
+  const [isProcessingDraw, setIsProcessingDraw] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  
+  const viewRef = useRef(view);
+  const processingRef = useRef(isProcessingDraw);
+  viewRef.current = view;
+  processingRef.current = isProcessingDraw;
+  
+  const [targetCount, setTargetCount] = useState(1);
+  const [scatteredTickets, setScatteredTickets] = useState([]);
+  const [pickedTickets, setPickedTickets] = useState([]);
+  const [drawResults, setDrawResults] = useState([]);
+  const [currentPeelIndex, setCurrentPeelIndex] = useState(0);
+
+  // --- Auth 初始化 ---
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (err) {}
+    };
+    initAuth();
+    onAuthStateChanged(auth, setUser);
+
+    const rCode = new URLSearchParams(window.location.search).get('room');
+    if (rCode) setRoomId(rCode.toUpperCase());
+  }, []);
+
+  // --- 監聽雲端房間 ---
+  useEffect(() => {
+    if (!user || !roomId) return;
+    const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'kuji_rooms', roomId);
+    const unsub = onSnapshot(roomRef, (snapshot) => {
+      if (snapshot.exists()) {
+        setRoomData(snapshot.data());
+        // 防死當：只有首頁才允許自動跳轉
+        if (viewRef.current === 'landing' && !processingRef.current) setView('dashboard');
+      } else {
+        if (!processingRef.current) { setRoomId(null); setView('landing'); }
+      }
+    });
+    return () => unsub();
+  }, [user, roomId]);
+
+  const generateBox = (settings) => {
+    let pool = [];
+    settings.prizes.forEach(p => { for (let i = 0; i < p.total; i++) pool.push(p.id); });
+    pool = shuffleArray(pool);
+    return pool.map((pId, idx) => ({
+      id: `t-${idx}-${Math.random().toString(36).substr(2, 6)}`, displayNumber: (idx+1).toString().padStart(3,'0'), prizeId: pId, isDrawn: false,
+      coverColor: TICKET_COVERS[Math.floor(Math.random() * TICKET_COVERS.length)]
+    }));
+  };
+
+  const handleCreateRoom = async () => {
+    if (isLoading) return;
+    setIsLoading(true); fx.beep();
+    try {
+      let uid = user?.uid;
+      if (!uid) { const res = await signInAnonymously(auth); uid = res.user.uid; setUser(res.user); }
+      const newId = Math.random().toString(36).substring(2, 8).toUpperCase();
+      const prizes = DEFAULT_SETTINGS.prizes.map(p => ({ ...p, remaining: parseInt(p.total) }));
+      const box = generateBox(DEFAULT_SETTINGS);
+      
+      await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'kuji_rooms', newId), { 
+        roomId: newId, hostUid: uid, settings: DEFAULT_SETTINGS, 
+        gameState: { activePrizes: prizes, box, history: [] },
+        createdAt: new Date().toISOString()
+      });
+      setRoomId(newId);
+    } catch (e) { alert("連線失敗"); } finally { setIsLoading(false); }
+  };
+
+  const handleShare = () => {
+    fx.beep();
+    const url = new URL(window.location.href);
+    url.searchParams.set('room', roomId);
+    const text = `【${roomData.settings.title}】一番賞連線開抽！\n房號：${roomId}\n立刻點擊加入：\n${url.toString()}`;
+    const el = document.createElement('textarea'); el.value = text; document.body.appendChild(el); el.select();
+    document.execCommand('copy'); document.body.removeChild(el); alert("已複製邀請連結！");
+  };
+
+  const isHost = user && roomData && user.uid === roomData.hostUid;
+  const openAdmin = () => { if (!isHost) return; fx.beep(); setDraft(JSON.parse(JSON.stringify(roomData.settings))); setView('edit'); };
+
+  const saveConfig = async () => {
+    if (!draft || !isHost || isLoading) return;
+    setIsLoading(true); fx.beep();
+    try {
+      const box = generateBox(draft);
+      const prizes = draft.prizes.map(p => ({ ...p, remaining: parseInt(p.total) }));
+      const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'kuji_rooms', roomId);
+      await updateDoc(roomRef, { settings: draft, gameState: { activePrizes: prizes, box, history: [] } });
+      setView('dashboard');
+    } catch(e) { alert("設定儲存失敗"); } finally { setIsLoading(false); }
+  };
+
+  const setupDraw = (num) => {
+    if (!roomData) return;
+    const remain = roomData.gameState.box.filter(t => !t.isDrawn);
+    if (num > remain.length) return;
+    fx.beep(); setTargetCount(num);
+    
+    // 🌟 初始化堆疊
+    setScatteredTickets(remain.map(t => ({ ...t, ...getPilePos() })));
+    setPickedTickets([]);
+    setView('box_3d');
+  };
+
+  // 🌟 新功能：翻找底層 (Dig) -> 將 Z-Index 顛倒，底部的會翻上來
+  const handleDig = () => {
+    fx.shakeSound();
+    setScatteredTickets(prev => prev.map(t => ({
+      ...t,
+      x: t.x + (Math.random() * 10 - 5), // 輕微撥動
+      y: t.y + (Math.random() * 10 - 5),
+      rot: t.rot + (Math.random() * 40 - 20),
+      zIndex: 1000 - t.zIndex // 🌟 核心：顛倒 Z 軸
+    })));
+  };
+
+  // 🌟 強效洗牌 (Shuffle) -> 重新分配高斯堆疊座標與隨機 Z 軸
+  const handleShuffle = () => {
+    fx.shakeSound();
+    setScatteredTickets(prev => prev.map(t => ({ ...t, ...getPilePos() })));
+  };
+
+  const togglePick = useCallback((ticket) => {
+    fx.beep();
+    setPickedTickets(prev => {
+      if (prev.some(p => p.id === ticket.id)) return prev.filter(p => p.id !== ticket.id);
+      if (prev.length < targetCount) { try { if(navigator.vibrate) navigator.vibrate(15); } catch(e){} return [...prev, ticket]; }
+      return prev;
+    });
+  }, [targetCount]);
+
+  const autoPick = () => {
+    fx.beep();
+    const needed = targetCount - pickedTickets.length;
+    if (needed <= 0) return;
+    const available = scatteredTickets.filter(t => !pickedTickets.some(p => p.id === t.id));
+    const selected = shuffleArray(available).slice(0, needed);
+    setPickedTickets(p => [...p, ...selected]);
+  };
+
+  // 🌟 嚴謹結算邏輯
+  const confirmDraw = async () => {
+    if (isLoading) return;
+    setIsLoading(true);
+    setIsProcessingDraw(true); 
+    fx.beep();
+    
+    try {
+      const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'kuji_rooms', roomId);
+      const snap = await getDoc(roomRef);
+      const cur = snap.data();
+      let prizes = cur.gameState.activePrizes.map(p => ({...p}));
+      let results = [];
+      const time = new Date().toLocaleTimeString();
+      
+      const newBox = cur.gameState.box.map(t => {
+        if (pickedTickets.some(p => p.id === t.id) && !t.isDrawn) {
+          const pIdx = prizes.findIndex(p => p.id === t.prizeId);
+          if (pIdx > -1) { prizes[pIdx].remaining--; results.push({ ...prizes[pIdx], ticket: t, key: t.id }); }
+          return { ...t, isDrawn: true };
+        }
+        return t;
+      });
+
+      if (newBox.filter(t => !t.isDrawn).length === 0 && cur.settings.hasLastPrize) {
+        results.push({ id: 'last', tier: '最後賞', name: cur.settings.lastPrizeName, color: 'bg-red-500', ticket: { displayNumber: 'SP', coverColor: 'bg-red-600' }, key: 'last' });
+      }
+
+      setDrawResults(results);
+      setCurrentPeelIndex(0);
+
+      await updateDoc(roomRef, { 
+        'gameState.activePrizes': prizes, 'gameState.box': newBox, 
+        'gameState.history': [...results.map(r => ({ time, prize: r, ticket: r.ticket })), ...cur.gameState.history] 
+      });
+
+      setTimeout(() => {
+        if (results.length > 0) setView('peel');
+        else { setIsProcessingDraw(false); setView('dashboard'); }
+        setIsLoading(false);
+      }, 50);
+
+    } catch(e) { 
+      setIsProcessingDraw(false); 
+      setIsLoading(false);
+      alert("連線結算失敗，請檢查網路。"); 
+    } 
+  };
+
+  if (!user) return <div className="min-h-screen flex justify-center items-center bg-gray-100 font-bold text-gray-500">雲端店鋪連線中...</div>;
+
+  return (
+    <div className="min-h-screen bg-gray-100 font-sans selection:bg-pink-100">
+      <div className="max-w-md mx-auto min-h-screen bg-white shadow-2xl relative overflow-hidden flex flex-col">
+        
+        {/* Landing */}
+        {view === 'landing' && (
+          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-[#fdfaf6]">
+            <div className="w-20 h-20 bg-pink-500 rounded-3xl shadow-xl flex items-center justify-center mb-6 text-white transform rotate-3"><Gift size={40}/></div>
+            <h1 className="text-4xl font-black mb-2 tracking-tighter">一番賞<span className="text-pink-500">Master</span></h1>
+            <p className="text-gray-400 font-bold mb-12 italic">連線同步抽籤，實體物理擬真</p>
+            <div className="w-full space-y-4">
+              <button onClick={handleCreateRoom} disabled={isLoading} className="w-full bg-gray-800 text-white font-black py-4 rounded-2xl shadow-lg active:scale-95 transition-all text-lg flex items-center justify-center gap-2">
+                {isLoading ? <Loader2 className="animate-spin"/> : <Plus/>} 建立新房間 (店長)
+              </button>
+              <div className="flex items-center gap-3 py-2"><div className="flex-1 h-px bg-gray-200"></div><span className="text-gray-400 text-xs font-black uppercase tracking-widest">或輸入房號加入</span><div className="flex-1 h-px bg-gray-200"></div></div>
+              <form onSubmit={(e) => {e.preventDefault(); if(joinInput) setRoomId(joinInput.toUpperCase());}} className="flex gap-2 bg-white p-2 rounded-2xl shadow-md border border-gray-100">
+                <input type="text" value={joinInput} onChange={e => setJoinInput(e.target.value.toUpperCase())} className="flex-1 px-4 outline-none font-black tracking-widest" placeholder="輸入6碼代碼" maxLength={6}/>
+                <button type="submit" className="bg-pink-500 text-white p-3 rounded-xl active:scale-90 transition-transform"><LogIn size={20}/></button>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Dashboard */}
+        {view === 'dashboard' && roomData && (
+          <div className="flex-1 flex flex-col p-4 space-y-6 overflow-y-auto pb-32 animate-in fade-in">
+            <header className="bg-white p-4 rounded-2xl shadow-sm flex justify-between items-center border border-gray-100">
+              <div className="flex flex-col overflow-hidden">
+                <h1 className="font-black text-gray-800 truncate">{roomData.settings.title}</h1>
+                <div className="flex items-center gap-2 mt-1">
+                  <span className="text-[10px] bg-gray-100 text-gray-400 px-2 py-0.5 rounded font-bold tracking-widest uppercase">房號:{roomId}</span>
+                  <button onClick={handleShare} className="text-[10px] text-blue-500 font-black flex items-center gap-1 hover:underline"><Share2 size={10}/> 分享連結</button>
+                </div>
+              </div>
+              {isHost && <button onClick={openAdmin} className="p-2 bg-gray-100 rounded-xl text-gray-600 active:scale-90 transition-transform"><Settings size={20}/></button>}
+            </header>
+
+            <div className="bg-white p-6 rounded-[2rem] shadow-sm relative overflow-hidden">
+              <div className="flex justify-between items-end mb-4">
+                <span className="text-gray-400 font-black text-xs uppercase">剩餘數量</span>
+                <span className="text-4xl font-black text-pink-500">{roomData.gameState.box.filter(t => !t.isDrawn).length} <small className="text-sm text-gray-300">/ {roomData.gameState.box.length}</small></span>
+              </div>
+              <div className="h-3 bg-gray-100 rounded-full overflow-hidden p-0.5">
+                <div className="h-full bg-gradient-to-r from-pink-500 to-purple-500 transition-all duration-1000 rounded-full" style={{ width: `${(roomData.gameState.box.filter(t => !t.isDrawn).length / roomData.gameState.box.length) * 100}%` }}></div>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl shadow-sm overflow-hidden flex-1 flex flex-col">
+              <div className="flex border-b border-gray-50">
+                <button onClick={() => setDashboardTab('status')} className={`flex-1 py-4 text-sm font-black transition-colors ${dashboardTab === 'status' ? 'text-pink-500 bg-pink-50 border-b-2 border-pink-500' : 'text-gray-400 hover:bg-gray-50'}`}>即時配率</button>
+                <button onClick={() => setDashboardTab('history')} className={`flex-1 py-4 text-sm font-black transition-colors ${dashboardTab === 'history' ? 'text-pink-500 bg-pink-50 border-b-2 border-pink-500' : 'text-gray-400 hover:bg-gray-50'}`}>中獎紀錄</button>
+              </div>
+              <div className="p-4 flex-1 overflow-y-auto">
+                {dashboardTab === 'status' ? (
+                  <div className="space-y-3">
+                    {roomData.gameState.activePrizes.map(p => (
+                      <div key={p.id} className={`flex items-center p-3 rounded-xl border-2 transition-all ${p.remaining === 0 ? 'opacity-30 grayscale border-gray-100' : 'bg-white border-transparent shadow-sm'}`}>
+                        <div className={`w-10 h-10 rounded-lg flex items-center justify-center font-black text-white shadow-inner ${p.color}`}>{p.tier}</div>
+                        <div className="ml-3 flex-1"><div className="text-sm font-black text-gray-700">{p.name}</div><div className="text-[10px] text-gray-400 font-bold uppercase">剩餘 {p.remaining} / {p.total}</div></div>
+                      </div>
+                    ))}
+                    {roomData.settings.hasLastPrize && (
+                      <div className={`p-3 rounded-xl border border-red-100 bg-red-50 flex items-center ${roomData.gameState.box.filter(t => !t.isDrawn).length === 0 ? 'opacity-100 shadow-md' : 'opacity-40'}`}>
+                        <div className="w-10 h-10 bg-red-500 text-white rounded-lg flex items-center justify-center font-black">SP</div>
+                        <div className="ml-3"><div className="text-[10px] font-black text-red-500 uppercase">Last Prize</div><div className="text-sm font-bold">{roomData.settings.lastPrizeName}</div></div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {roomData.gameState.history.length === 0 ? <p className="text-center text-gray-300 py-10 font-bold">目前無紀錄</p> : 
+                      roomData.gameState.history.map((h, i) => (
+                        <div key={i} className="flex gap-3 border-l-2 border-gray-100 pl-4 py-1 animate-in slide-in-from-left">
+                          <div className="text-xs text-gray-300 font-mono pt-1 shrink-0">{h.time}</div>
+                          <div><div className="text-sm font-black text-gray-800">{h.prize.tier}賞 - {h.prize.name}</div><div className="text-[10px] text-gray-400">NO.{h.ticket.displayNumber}</div></div>
+                        </div>
+                      ))
+                    }
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="fixed bottom-0 left-0 right-0 p-4 bg-white/80 backdrop-blur-md flex gap-3 max-w-md mx-auto z-40 border-t border-gray-100">
+              {roomData.gameState.box.filter(t => !t.isDrawn).length > 0 ? (
+                <>
+                  <button onClick={() => setupDraw(1)} className="flex-1 bg-white border-2 border-pink-500 text-pink-500 font-black py-4 rounded-2xl active:scale-95 shadow-sm">單抽</button>
+                  {roomData.gameState.box.filter(t => !t.isDrawn).length >= 5 && <button onClick={() => setupDraw(5)} className="flex-1 bg-pink-500 text-white font-black py-4 rounded-2xl shadow-lg active:scale-95">5 連抽</button>}
+                </>
+              ) : <button disabled className="w-full bg-gray-200 text-gray-400 font-black py-4 rounded-2xl">全數完售</button>}
+            </div>
+          </div>
+        )}
+
+        {/* 🌟 Box 3D - 實體籤盒堆疊視圖 */}
+        {view === 'box_3d' && (
+          <div className="fixed inset-0 bg-slate-950 z-[60] flex flex-col animate-in slide-in-from-bottom duration-300">
+            {/* 頂部選單 */}
+            <div className="p-4 flex justify-between items-center bg-slate-900/90 text-white shadow-xl relative z-[70] border-b border-white/10">
+              <button onClick={() => { setPickedTickets([]); setView('dashboard'); }} className="flex items-center gap-1 font-black text-slate-300 p-2 bg-white/10 rounded-lg active:bg-white/20 transition-colors"><X size={16}/> 取消</button>
+              <div className="text-center"><div className="text-xs text-pink-400 font-black tracking-widest uppercase">{pickedTickets.length} / {targetCount} 選取</div></div>
+              <div className="flex gap-2">
+                <button onClick={autoPick} className="bg-pink-500 text-white p-2 rounded-full shadow-lg active:scale-90 transition-transform" title="自動代選"><Wand2 size={20}/></button>
+                {/* 🌟 翻找底部按鈕 */}
+                <button onClick={handleDig} className="bg-white/10 p-2 rounded-full active:scale-90 transition-transform hover:bg-white/20" title="翻找底部"><Layers size={20}/></button>
+                <button onClick={handleShuffle} className="bg-white/10 p-2 rounded-full active:scale-90 transition-transform hover:bg-white/20" title="重新洗牌"><Shuffle size={20}/></button>
+              </div>
+            </div>
+
+            {/* 🌟 籤筒容器：取消深海長度，改為滿版視窗並加上深邃內陰影 */}
+            <div className="flex-1 relative overflow-hidden bg-[radial-gradient(circle_at_center,#1e293b_0%,#020617_100%)] shadow-[inset_0_0_60px_rgba(0,0,0,0.9)]">
+              {scatteredTickets.map(t => {
+                const isPicked = pickedTickets.some(p => p.id === t.id);
+                return (
+                  <TicketItem3D key={t.id} ticket={t} isPicked={isPicked} onToggle={togglePick} />
+                );
+              })}
+            </div>
+            
+            <div className="p-6 bg-slate-950 border-t border-white/10 shadow-[0_-20px_40px_rgba(0,0,0,0.5)] flex flex-col gap-4 relative z-[70]">
+               <button onClick={confirmDraw} disabled={pickedTickets.length < targetCount || isLoading} className="w-full bg-pink-500 text-white font-black py-4 rounded-2xl active:scale-95 transition-transform text-lg shadow-pink-500/20 shadow-lg disabled:opacity-20 flex items-center justify-center">
+                 {isLoading ? <Loader2 className="animate-spin"/> : '結算並開始撕籤'}
+               </button>
+            </div>
+          </div>
+        )}
+
+        {/* Peel View - 撕籤 */}
+        {view === 'peel' && (
+          <div className="fixed inset-0 bg-slate-900 z-[70] overflow-hidden">
+            <PhysicsPeelView 
+              key={drawResults[currentPeelIndex]?.key || 'empty'} 
+              prize={drawResults[currentPeelIndex]} 
+              ticket={drawResults[currentPeelIndex]?.ticket} 
+              onComplete={() => { if(currentPeelIndex < drawResults.length - 1) setCurrentPeelIndex(prev => prev + 1); else setView('result'); }} 
+            />
+            <button onClick={() => { setIsProcessingDraw(false); setView('result'); }} className="absolute top-6 right-6 z-[100] bg-white/10 text-white px-4 py-2 rounded-full backdrop-blur-md flex items-center gap-2 font-bold border border-white/20 shadow-md active:scale-90 transition-transform"><FastForward size={16}/> 一鍵全開</button>
+          </div>
+        )}
+
+        {/* Result View */}
+        {view === 'result' && (
+          <div className="fixed inset-0 bg-[#fdfaf6] z-[80] p-6 flex flex-col items-center animate-in zoom-in-95 duration-300 overflow-y-auto">
+            <div className="w-24 h-24 bg-pink-100 rounded-full flex items-center justify-center mb-6 mt-10 shadow-inner animate-bounce shrink-0"><Gift size={48} className="text-pink-500"/></div>
+            <h2 className="text-4xl font-black mb-2 tracking-tighter text-gray-800 uppercase">Your Rewards</h2>
+            <p className="text-gray-400 font-bold mb-10 text-center uppercase tracking-widest text-xs">獎項紀錄已同步至雲端</p>
+            <div className="w-full space-y-4 flex-1 pb-32 px-2 mt-8">
+              {drawResults.map((r, i) => (
+                <div key={i} className="bg-white p-5 rounded-3xl shadow-md border-b-4 border-gray-100 flex items-center gap-5 transform animate-in slide-in-from-bottom" style={{ animationDelay: `${i * 100}ms` }}>
+                  <div className={`w-16 h-16 rounded-2xl flex items-center justify-center font-black text-2xl text-white shadow-lg ${r.color}`}>{r.tier}</div>
+                  <div className="flex-1 text-left"><div className="text-xs font-black text-gray-300 uppercase italic">Ichiban Winner</div><div className="text-xl font-black text-gray-800 leading-tight">{r.name}</div></div>
+                </div>
+              ))}
+            </div>
+            <div className="fixed bottom-0 left-0 right-0 p-6 bg-gradient-to-t from-[#fdfaf6] via-[#fdfaf6] to-transparent max-w-md mx-auto z-40">
+              <button onClick={() => { setIsProcessingDraw(false); setView('dashboard'); }} className="w-full bg-gray-800 text-white font-black py-4 rounded-2xl text-lg shadow-xl active:scale-95 transition-transform tracking-widest uppercase">確認並返回店鋪</button>
+            </div>
+          </div>
+        )}
+
+        {/* Admin Edit */}
+        {view === 'edit' && draft && (
+          <div className="flex-1 flex flex-col bg-white animate-in slide-in-from-right overflow-hidden z-[80] fixed inset-0">
+            <header className="p-4 bg-gray-900 text-white flex justify-between items-center shrink-0">
+              <button onClick={() => setView('dashboard')} className="p-2 active:scale-90"><X/></button>
+              <span className="font-black tracking-widest uppercase text-sm">店長管理系統</span>
+              <button onClick={saveConfig} disabled={isLoading} className="bg-pink-500 px-5 py-1.5 rounded-lg font-bold text-sm shadow-sm active:scale-90 transition-transform min-w-[80px] flex items-center justify-center">
+                {isLoading ? <Loader2 className="animate-spin size-4"/> : '儲存發布'}
+              </button>
+            </header>
+            <div className="flex-1 overflow-y-auto p-6 space-y-8 pb-32">
+              <div className="space-y-2"><label className="text-[10px] font-black text-gray-400 uppercase tracking-widest">店名標題</label><input type="text" value={draft.title} onChange={e => setDraft({...draft, title: e.target.value})} className="w-full border-b-2 border-gray-100 py-3 font-black text-xl outline-none focus:border-pink-500 bg-gray-50 px-3 rounded-t-md"/></div>
+              <div className="p-5 bg-red-50 rounded-2xl border border-red-100 space-y-4 shadow-inner">
+                <div className="flex items-center justify-between"><span className="font-black text-red-600">啟用最後賞</span><button onClick={() => setDraft({...draft, hasLastPrize: !draft.hasLastPrize})} className={`w-14 h-7 rounded-full transition-colors relative ${draft.hasLastPrize ? 'bg-red-500' : 'bg-gray-300'}`}><div className={`absolute top-1 w-5 h-5 bg-white rounded-full shadow transition-all ${draft.hasLastPrize ? 'left-8' : 'left-1'}`}></div></button></div>
+                {draft.hasLastPrize && <input type="text" value={draft.lastPrizeName} onChange={e => setDraft({...draft, lastPrizeName: e.target.value})} placeholder="例如：特別加碼最後賞" className="w-full bg-white border border-red-200 py-3 px-4 rounded-xl text-red-800 font-bold outline-none"/>}
+              </div>
+              <div className="space-y-4"><label className="text-[10px] font-black text-gray-400 uppercase tracking-widest">獎項清單配置</label>
+                {draft.prizes.map((p, i) => (
+                  <div key={p.id} className="flex items-center gap-3 p-3 bg-gray-50 rounded-xl border border-gray-100">
+                    <input type="text" value={p.tier} onChange={e => {const n = [...draft.prizes]; n[i].tier = e.target.value.toUpperCase(); setDraft({...draft, prizes: n})}} className="w-12 h-12 text-center font-black rounded-lg border-2 border-gray-200 bg-white" maxLength={2}/>
+                    <input type="text" value={p.name} onChange={e => {const n = [...draft.prizes]; n[i].name = e.target.value; setDraft({...draft, prizes: n})}} className="flex-1 bg-transparent font-bold outline-none" placeholder="獎品名稱"/>
+                    <div className="flex items-center gap-1 bg-white border border-gray-200 rounded-lg px-2"><input type="number" value={p.total} onChange={e => {const n = [...draft.prizes]; n[i].total = e.target.value; setDraft({...draft, prizes: n})}} className="w-10 text-center font-black py-2 outline-none"/><span className="text-[10px] text-gray-400 font-bold">張</span></div>
+                    <button onClick={() => setDraft({...draft, prizes: draft.prizes.filter(pr => pr.id !== p.id)})} className="text-gray-300 hover:text-red-500 p-1"><Trash2 size={18}/></button>
+                  </div>
+                ))}
+                <button onClick={() => setDraft({...draft, prizes: [...draft.prizes, {id: Date.now(), tier: '?', name: '', total: 1, color: COLORS[draft.prizes.length % COLORS.length]}]})} className="w-full border-2 border-dashed border-gray-200 py-4 rounded-xl text-gray-400 font-black flex items-center justify-center gap-2 active:bg-gray-50 transition-colors"><Plus size={18}/> 新增等級</button>
+              </div>
+              <div className="pt-6"><button onClick={async () => { if(window.confirm("確定要重填籤筒？所有紀錄將被清空！")){ const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'kuji_rooms', roomId); await updateDoc(roomRef, { gameState: { activePrizes: draft.prizes.map(p => ({...p, remaining: parseInt(p.total)})), box: generateBox(draft), history: [] } }); setView('dashboard'); } }} className="w-full bg-red-100 text-red-600 font-black py-4 rounded-2xl flex items-center justify-center gap-2 active:bg-red-200 transition-colors shadow-inner"><RefreshCw size={18}/> 重填籤筒 (Reset Box)</button></div>
+            </div>
+          </div>
+        )}
+
+      </div>
+    </div>
+  );
+}
+
+
+```
